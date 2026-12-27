@@ -1,0 +1,9 @@
+{
+  "name": "bigbob.fun-lautta-video-controls",
+  "display_name": "Lautta: audio tracks, subtitles and video gestures (bigbob.fun)",
+  "description": "For Lautta 1.1.2. Video player: subtitle button and audio track button (tap = next track, long press = list), 10 s back and forward, name, size and definition of the video, controls hidden after 4 s. Controls hidden: vertical drag on the left = brightness (put back when leaving), on the right = volume; double tap = 10 s back or forward. Restart Lautta after applying.",
+  "category": "other",
+  "author": "bigbob",
+  "version": "1.2.0",
+  "compatible": ["5.2.0.22", "5.2.0.23"]
+}

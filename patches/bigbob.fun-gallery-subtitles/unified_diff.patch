@@ -1,0 +1,624 @@
+--- a/usr/lib64/qt5/qml/Sailfish/Gallery/GalleryMediaPlayer.qml
++++ b/usr/lib64/qt5/qml/Sailfish/Gallery/GalleryMediaPlayer.qml
+@@ -9,6 +9,8 @@
+ import Nemo.Policy 1.0
+ import Nemo.KeepAlive 1.2
+ import Nemo.Notifications 1.0
++import Amber.Mpris 1.0
++import bigbob.fun.mediastreams 1.0
+ 
+ /*!
+   \inqmlmodule Sailfish.Gallery
+@@ -22,7 +24,9 @@
+       \internal
+     */
+     property bool _minimizedPlaying
+-    property alias active: permissions.enabled
++    // bigbob.fun: the Gallery gave its audio resource (player class) back as soon as it went to the background,
++    // and the audio policy paused the video: the resource is kept while the sound goes to a car
++    property bool active
+     readonly property bool playing: playbackState == MediaPlayer.PlayingState
+     readonly property bool loaded: status >= MediaPlayer.Loaded && status <= MediaPlayer.EndOfMedia
+     readonly property bool hasError: error !== MediaPlayer.NoError
+@@ -37,6 +41,20 @@
+     }
+ 
+     signal displayError
++    // bigbob.fun: pause asked by the car, the headset or a service (MPRIS): no automatic resume
++    signal bigbobExplicitPause
++    readonly property string _bigbobId: Math.floor(Math.random() * 1000000).toString()
++    // bigbob.fun: after such a pause, Qt may start the video again by itself when the audio policy gives the sound
++    // back: for 60 s, any resume that comes neither from the user nor from a Bluetooth "Play" is cancelled
++    property real _bigbobHoldUntil: 0
++    function _bigbobHold() { _bigbobHoldUntil = Date.now() + 60000 }
++    onSourceChanged: _bigbobHoldUntil = 0   // another video: no hold
++    onPlaybackStateChanged: {
++        if (playbackState == MediaPlayer.PlayingState && Date.now() < _bigbobHoldUntil) {
++            console.log("bigbob.fun gallery: automatic resume cancelled (pause asked less than 60 s ago)")
++            asyncPause.restart()
++        }
++    }
+ 
+     onLoadedChanged: if (loaded) playerLoader.anchors.centerIn = currentItem
+ 
+@@ -66,6 +84,7 @@
+     autoLoad: false
+ 
+     function togglePlay() {
++        _bigbobHoldUntil = 0   // bigbob.fun: asked by the user
+         if (playing) {
+             pause()
+         } else {
+@@ -102,6 +121,11 @@
+             target: Qt.application
+             onActiveChanged: {
+                 if (!Qt.application.active) {
++                    // bigbob.fun: sound in a CAR = the video goes on in the background; headset = pause, as before
++                    if (playing && _bigbobOutputs.carOutput) {
++                        _minimizedPlaying = false
++                        return
++                    }
+                     // if we were playing a video when we minimized, store that information.
+                     _minimizedPlaying = playing
+                     if (_minimizedPlaying) {
+@@ -113,17 +137,56 @@
+             }
+         }
+ 
++        // bigbob.fun: audio outputs (Bluetooth or not)
++        SystemVolume { id: _bigbobOutputs }
++
++        // bigbob.fun: the video announces itself as a player (MPRIS): a car shows its name, follows play and pause,
++        // and its buttons control the video
++        // One player per loaded video, with a unique name: with the same name for two players of the same Gallery,
++        // the second was never announced
++        Loader {
++            active: root.source != ""
++            sourceComponent: _bigbobMprisComponent
++        }
++        Component {
++            id: _bigbobMprisComponent
++        MprisPlayer {
++            id: _bigbobMpris
++            serviceName: "jolla-gallery.v" + root._bigbobId
++            identity: Qt.locale().name.substring(0, 2) === "fr" ? "Galerie" : "Gallery"
++            canControl: true
++            canPlay: root.source != ""
++            canPause: root.source != ""
++            canGoNext: false
++            canGoPrevious: false
++            canSeek: false
++            playbackStatus: root.playing ? Mpris.Playing : (root.playbackState === MediaPlayer.PausedState ? Mpris.Paused : Mpris.Stopped)
++            metaData.title: { var s = root.source.toString(); return decodeURIComponent(s.substring(s.lastIndexOf("/") + 1)) }
++            // Real position and length, in ms like Media (Amber converts);
++            // BlueZ resets its position on Playing -> Seeked(real position) 300 ms later so the car counts from the right place
++            position: root.position
++            metaData.duration: root.duration > 0 ? root.duration : null
++            property Timer _bigbobSeek: Timer { interval: 300; onTriggered: _bigbobMpris.seeked(root.position) }
++            onPlaybackStatusChanged: if (playbackStatus == Mpris.Playing) _bigbobSeek.restart()
++            onPlayRequested: { root._bigbobHoldUntil = 0; root.play() }
++            onPauseRequested: { root._bigbobHold(); root.pause(); root.bigbobExplicitPause() }
++            onPlayPauseRequested: { if (root.playing) { root._bigbobHold(); root.pause(); root.bigbobExplicitPause() } else { root._bigbobHoldUntil = 0; root.play() } }
++            onStopRequested: { root._bigbobHold(); root.pause(); root.bigbobExplicitPause() }
++        }
++        }
++
+         DisplayBlanking {
+             preventBlanking: playing
+         }
+         MediaKey { enabled: keysResource.acquired; key: Qt.Key_MediaTogglePlayPause; onPressed: togglePlay() }
+-        MediaKey { enabled: keysResource.acquired; key: Qt.Key_MediaPlay; onPressed: play() }
++        MediaKey { enabled: keysResource.acquired; key: Qt.Key_MediaPlay; onPressed: { _bigbobHoldUntil = 0; play() } }
+         MediaKey { enabled: keysResource.acquired; key: Qt.Key_MediaPause; onPressed: pause() }
+         MediaKey { enabled: keysResource.acquired; key: Qt.Key_MediaStop; onPressed: stop() }
+         MediaKey { enabled: keysResource.acquired; key: Qt.Key_ToggleCallHangup; onPressed: togglePlay() }
+ 
+         Permissions {
+             id: permissions
++            enabled: root.active || (root.playing && _bigbobOutputs.carOutput)
+ 
+             applicationClass: "player"
+             Resource {
+--- a/usr/lib64/qt5/qml/Sailfish/Gallery/GalleryOverlay.qml
++++ b/usr/lib64/qt5/qml/Sailfish/Gallery/GalleryOverlay.qml
+@@ -11,6 +11,7 @@
+ import Sailfish.Ambience 1.0
+ import Sailfish.Share 1.0
+ import Nemo.FileManager 1.0
++import bigbob.fun.mediastreams 1.0
+ 
+ /*!
+   \inqmlmodule Sailfish.Gallery
+@@ -157,7 +158,10 @@
+     signal remove
+     signal edited(string image)
+ 
+-    onSourceChanged: if (_remorsePopup && _remorsePopup.active) _remorsePopup.trigger()
++    onSourceChanged: {
++        if (_remorsePopup && _remorsePopup.active) _remorsePopup.trigger()
++        _policyPaused = false   // bigbob.fun
++    }
+ 
+     enabled: active && allowed && source != "" && !(_remorsePopup && _remorsePopup.active)
+     Behavior on opacity { FadeAnimator {}}
+@@ -186,16 +190,42 @@
+         x: Theme.horizontalPageMargin
+         y: Theme.paddingLarge
+         icon.source: "image://theme/icon-m-about"
+-        visible: overlay.localFile
++        visible: overlay.localFile && overlay.isImage   // bigbob.fun: a video shows its name and size instead
+         onClicked: pageStack.animatorPush("DetailsPage.qml",
+                                           { 'source': overlay.source, 'isImage': overlay.isImage } )
+     }
+ 
++    // bigbob.fun: name of the video, size of the file and definition, in the place of the [i] button
++    Label {
++        id: videoInfoLabel
++
++        readonly property string name: fileInfo.localFile && fileInfo.fileName !== ""
++                                       ? fileInfo.fileName
++                                       : decodeURIComponent(overlay.source.toString().replace(/[?#].*$/, "").split("/").pop())
++        readonly property var resolution: player && player.metaData ? player.metaData.resolution : undefined
++
++        visible: !overlay.isImage && overlay.source != ""
++        x: Theme.horizontalPageMargin
++        anchors.verticalCenter: detailsButton.verticalCenter
++        width: parent.width - 2 * Theme.horizontalPageMargin - Theme.itemSizeMedium   // room for the close button
++        truncationMode: TruncationMode.Fade
++        color: Theme.lightPrimaryColor
++        font.pixelSize: Theme.fontSizeSmall
++        text: {
++            var parts = []
++            if (fileInfo.localFile && fileInfo.size > 0)
++                parts.push(Format.formatFileSize(fileInfo.size))
++            if (resolution && resolution.width > 0 && resolution.height > 0)
++                parts.push(resolution.width + "×" + resolution.height)
++            return name + (parts.length ? " — " + parts.join(" · ") : "")
++        }
++    }
++
+     Timer {
+         id: hideOverlayTimer
+ 
+         interval: 4000
+-        running: overlay.active && playing
++        running: overlay.active && playing && !trackPicker.opened   // bigbob.fun: not while a track is being picked
+         onTriggered: {
+             if (positionSlider.pressed) {
+                 restart()
+@@ -338,6 +368,45 @@
+                 onClicked: seekForward()
+             }
+ 
++            // bigbob.fun: next subtitle track (… then "None"), without interrupting playback
++            IconButton {
++                id: subtitlesButton
++
++                visible: !isImage && subtitleStreams.textTracks.length > 0
++                icon.source: "image://theme/icon-m-chat"
++                highlighted: down || subtitleStreams.currentText < 0
++                anchors.verticalCenter: parent.verticalCenter
++                enabled: !overlay.error && subtitleStreams.ready
++
++                onClicked: {
++                    subtitleStreams.next()
++                    subtitleLabel.audio = false
++                    subtitleLabelTimer.restart()
++                    if (hideOverlayTimer.running) hideOverlayTimer.restart()
++                }
++                // bigbob.fun: long press = list of the tracks (and "None")
++                onPressAndHold: trackPicker.show(false)
++            }
++
++            // bigbob.fun: next audio track, wrapping around, without interrupting playback
++            IconButton {
++                id: audioTrackButton
++
++                visible: !isImage && subtitleStreams.audioTracks.length > 1
++                icon.source: "image://theme/icon-m-speaker-on"
++                anchors.verticalCenter: parent.verticalCenter
++                enabled: !overlay.error && subtitleStreams.ready
++
++                onClicked: {
++                    subtitleStreams.nextAudio()
++                    subtitleLabel.audio = true
++                    subtitleLabelTimer.restart()
++                    if (hideOverlayTimer.running) hideOverlayTimer.restart()
++                }
++                // bigbob.fun: long press = list of the audio tracks
++                onPressAndHold: trackPicker.show(true)
++            }
++
+             IconButton {
+                 id: deleteButton
+ 
+@@ -419,6 +488,187 @@
+             }
+         }
+     }
++
++    // bigbob.fun: subtitle and audio tracks of the player
++    readonly property bool _bigbobFrench: Qt.locale().name.substring(0, 2) === "fr"
++    MediaStreams {
++        id: subtitleStreams
++        player: !isImage ? overlay.player : null
++    }
++
++    // bigbob.fun: when a Bluetooth headset is lost, the audio policy takes the sound away and Qt pauses;
++    // nothing starts it again when the headset is back. It is done here if the pause comes from the lost headset
++    // (never after a pause made by the user).
++    property bool _policyPaused
++    property string _lostOutput   // the lost output (resume only when THIS output is back)
++    property string _candidateOutput
++    property real _lastStop
++    onPlayingChanged: {
++        if (playing) _policyPaused = false
++        else _lastStop = Date.now()
++    }
++    SystemVolume {
++        id: audioOutputs
++
++        onOutputRemoved: {
++            if (name.indexOf("bluez_sink") === 0 && overlay.player
++                    && (overlay.player.playing || Date.now() - overlay._lastStop < 3000)) {
++                // checked 1.5 s later: if another Bluetooth output takes over (a car connects and the
++                // headset is removed), playback goes on and this is NOT a pause due to the loss
++                overlay._candidateOutput = name
++                policyCheck.restart()
++            }
++        }
++        onOutputAdded: {
++            // the same output is back (headset connected again); car gone, then a headset = no resume
++            if (name === overlay._lostOutput && overlay._policyPaused) resumeTimer.restart()
++        }
++    }
++    Timer {
++        id: policyCheck
++        interval: 1500
++        onTriggered: {
++            if (overlay.player && !overlay.player.playing) {
++                overlay._policyPaused = true
++                overlay._lostOutput = overlay._candidateOutput
++            }
++        }
++    }
++    Connections {   // bigbob.fun: pause asked over MPRIS (car, headset, service) = never an automatic resume
++        target: overlay.player
++        ignoreUnknownSignals: true
++        onBigbobExplicitPause: overlay._policyPaused = false
++    }
++    Timer {
++        id: resumeTimer
++        interval: 1500   // let the A2DP link come up
++        onTriggered: {
++            if (overlay._policyPaused && overlay.player && !overlay.player.playing) {
++                overlay._policyPaused = false
++                overlay.player.play()
++            }
++        }
++    }
++
++    Label {
++        id: subtitleLabel
++
++        property bool audio   // last button touched: audio (true) or subtitles (false)
++
++        anchors {
++            horizontalCenter: parent.horizontalCenter
++            bottom: toolbarParent.top
++            bottomMargin: Theme.paddingLarge
++        }
++        width: Math.min(implicitWidth, parent.width - 2 * Theme.horizontalPageMargin)
++        truncationMode: TruncationMode.Fade
++        horizontalAlignment: Text.AlignHCenter
++        color: Theme.highlightColor
++        text: audio ? (overlay._bigbobFrench ? "Audio : " : "Audio: ") + subtitleStreams.currentAudioLabel
++                    : (overlay._bigbobFrench ? "Sous-titres : " : "Subtitles: ") + subtitleStreams.currentLabel
++        opacity: subtitleLabelTimer.running ? 1.0 : 0.0
++        Behavior on opacity { FadeAnimator {} }
++
++        Timer {
++            id: subtitleLabelTimer
++            interval: 2500
++        }
++    }
++
++    // bigbob.fun: list of the tracks over the picture (long press on the bubble or the speaker)
++    Item {
++        id: trackPicker
++
++        property bool opened
++        property bool audio
++        property var choices: []
++
++        function show(isAudio) {
++            var list = []
++            var tracks = isAudio ? subtitleStreams.audioTracks : subtitleStreams.textTracks
++            for (var i = 0; i < tracks.length; ++i)
++                list.push({ "index": tracks[i].index, "label": tracks[i].label })
++            if (!isAudio)
++                list.push({ "index": -1, "label": overlay._bigbobFrench ? "Aucun" : "None" })
++            if (list.length < 2) {   // a single choice: like a quick tap
++                if (isAudio) audioTrackButton.clicked(null); else subtitlesButton.clicked(null)
++                return
++            }
++            audio = isAudio
++            choices = list
++            opened = true
++        }
++        function pick(index) {
++            opened = false
++            if (audio) {
++                if (index !== subtitleStreams.currentAudio) subtitleStreams.selectAudio(index)
++            } else if (index !== subtitleStreams.currentText) {
++                subtitleStreams.selectText(index)
++            }
++            subtitleLabel.audio = audio
++            subtitleLabelTimer.restart()
++            if (hideOverlayTimer.running) hideOverlayTimer.restart()
++        }
++
++        anchors.fill: parent
++        z: 1000
++        visible: opacity > 0
++        opacity: opened ? 1.0 : 0.0
++        Behavior on opacity { FadeAnimator {} }
++        enabled: opened
++
++        // a tap beside the list closes it without changing anything
++        MouseArea {
++            anchors.fill: parent
++            onClicked: trackPicker.opened = false
++        }
++
++        Rectangle {
++            id: pickerPanel
++
++            anchors {
++                horizontalCenter: parent.horizontalCenter
++                bottom: parent.bottom
++                bottomMargin: toolbarParent.anchors.bottomMargin + toolbarParent.height + Theme.paddingLarge
++            }
++            width: Math.min(parent.width - 2 * Theme.horizontalPageMargin, Theme.itemSizeHuge * 4)
++            height: Math.min(pickerList.contentHeight + 2 * Theme.paddingMedium,
++                             parent.height - anchors.bottomMargin - Theme.itemSizeMedium)
++            radius: Theme.paddingMedium
++            color: Theme.rgba("black", 0.8)
++
++            MouseArea { anchors.fill: parent }   // taps on the panel do not close the list
++
++            SilicaListView {
++                id: pickerList
++
++                anchors { fill: parent; margins: Theme.paddingMedium }
++                clip: true
++                model: trackPicker.choices
++                delegate: BackgroundItem {
++                    id: pickerItem
++                    readonly property bool current: trackPicker.audio
++                                                    ? modelData.index === subtitleStreams.currentAudio
++                                                    : modelData.index === subtitleStreams.currentText
++                    width: pickerList.width
++                    highlighted: down || current
++                    onClicked: trackPicker.pick(modelData.index)
++
++                    Label {
++                        anchors {
++                            left: parent.left; right: parent.right
++                            leftMargin: Theme.paddingLarge; rightMargin: Theme.paddingLarge
++                            verticalCenter: parent.verticalCenter
++                        }
++                        text: modelData.label
++                        truncationMode: TruncationMode.Fade
++                        color: pickerItem.current ? Theme.highlightColor : Theme.lightPrimaryColor
++                    }
++                }
++                VerticalScrollDecorator {}
++            }
++        }
++    }
+ 
+     FileInfo {
+         id: fileInfo
+--- a/usr/lib64/qt5/qml/Sailfish/Gallery/VideoPoster.qml
++++ b/usr/lib64/qt5/qml/Sailfish/Gallery/VideoPoster.qml
+@@ -6,6 +6,7 @@
+ import QtQuick 2.0
+ import Sailfish.Silica 1.0
+ import Nemo.Thumbnailer 1.0
++import bigbob.fun.mediastreams 1.0
+ 
+ /*!
+   \inqmlmodule Sailfish.Gallery
+@@ -33,6 +34,7 @@
+ 
+     signal clicked
+     signal doubleClicked
++    property bool doubleTapLeft   // bigbob.fun: last double tap was on the left half
+ 
+     function displayError() {
+         poster.errorLabel = errorLabelComponent.createObject(poster)
+@@ -46,18 +48,109 @@
+             poster.errorLabel.destroy()
+             poster.errorLabel = null
+         }
++        screenBrightness.restore()   // bigbob.fun: next video = original brightness
++        resetPlayerVolume()
++    }
++
++    // bigbob.fun: gestures of the player, only while the controls are hidden:
++    // vertical drag on the left = screen brightness (put back when leaving), on the right = system volume
++    readonly property bool gesturesEnabled: loaded && !overlayMode && !error
++
++    SystemVolume { id: systemVolume }
++
++    // bigbob.fun: fine volume (100 levels) = next system step up + attenuation in the player between two steps
++    // (a system step is taken as 3 dB: player gain = 10^(-3/20) at the bottom of the step)
++    readonly property real _stepRatio: 0.708
++    property real fineVolume: -1   // 0..1, -1 = not set by a gesture yet
++    function _player() {
++        var p = root.parent
++        while (p && p.player === undefined) p = p.parent
++        return p ? p.player : null
++    }
++    function currentFineVolume() {
++        var n = systemVolume.stepCount - 1
++        if (n <= 0) return 0
++        var pl = _player()
++        var s = systemVolume.currentStep
++        if (!pl || pl.volume >= 0.999 || s === 0) return s / n
++        var frac = 1 - Math.log(Math.max(pl.volume, _stepRatio)) / Math.log(_stepRatio)
++        return Math.max(0, (s - 1 + frac) / n)
++    }
++    function setFineVolume(f) {
++        var n = systemVolume.stepCount - 1
++        if (n <= 0) return
++        f = Math.max(0, Math.min(1, f))
++        fineVolume = f
++        var x = f * n
++        var s = Math.ceil(x - 0.0001)
++        var pl = _player()
++        systemVolume.currentStep = s
++        if (pl) pl.volume = s === 0 ? 1.0 : Math.pow(_stepRatio, s - x)
++    }
++    function resetPlayerVolume() {
++        var pl = _player()
++        if (pl && pl.volume < 1.0) pl.volume = 1.0
++        fineVolume = -1
++    }
++    ScreenBrightness { id: screenBrightness }
++
++    onLoadedChanged: if (!loaded) { screenBrightness.restore(); resetPlayerVolume() }
++    Connections {
++        target: Qt.application
++        onActiveChanged: if (!Qt.application.active) screenBrightness.restore()
+     }
+ 
+     MouseArea {
+         id: videoMouse
+ 
++        property int gesture   // 0 none, 1 brightness, 2 volume
++        property real startX
++        property real startY
++        property real startValue
++
+         anchors {
+             fill: parent
+             margins: Theme.paddingLarge // don't react near display edges
+         }
+-        onClicked: clickDelay.restart()
++        // in full screen playback, the vertical gesture must not close the page
++        preventStealing: root.gesturesEnabled
++
++        onPressed: {
++            gesture = 0
++            startX = mouse.x
++            startY = mouse.y
++        }
++        onPositionChanged: {
++            if (!root.gesturesEnabled) return
++            var dy = startY - mouse.y
++            if (gesture === 0) {
++                if (Math.abs(dy) < Theme.startDragDistance || Math.abs(dy) < 1.5 * Math.abs(mouse.x - startX)) return
++                clickDelay.stop()
++                if (startX < width / 2) {
++                    gesture = 1
++                    screenBrightness.begin()
++                    startValue = screenBrightness.brightness
++                } else {
++                    gesture = 2
++                    systemVolume.refresh()
++                    startValue = root.currentFineVolume()
++                }
++                startY = mouse.y
++                dy = 0
++            }
++            var fraction = dy / (height * 0.6)   // 60 % of the height = the whole range
++            if (gesture === 1) {
++                screenBrightness.brightness = Math.round(Math.max(1, Math.min(100, startValue + fraction * 100)))
++            } else if (systemVolume.stepCount > 0) {
++                root.setFineVolume(Math.round((startValue + fraction) * 100) / 100)
++            }
++            gestureHideTimer.restart()
++        }
++        onClicked: if (gesture === 0) clickDelay.restart()
+         onDoubleClicked: {
++            if (gesture !== 0) return
+             clickDelay.stop()
++            root.doubleTapLeft = mouse.x < width / 2
+             root.doubleClicked()
+         }
+         Timer {
+@@ -93,6 +186,61 @@
+         rotation: transpose ? (implicitHeight > implicitWidth ? 270 : 90)  : 0
+     }
+ 
++    // bigbob.fun: what the gesture sets (brightness or volume)
++    Rectangle {
++        id: gestureIndicator
++
++        anchors.centerIn: parent
++        width: Theme.itemSizeHuge
++        height: gestureColumn.height + 2 * Theme.paddingLarge
++        radius: Theme.paddingMedium
++        color: Theme.rgba("black", 0.6)
++        opacity: gestureHideTimer.running && videoMouse.gesture !== 0 ? 1.0 : 0.0
++        visible: opacity > 0
++        Behavior on opacity { FadeAnimator {} }
++
++        readonly property real value: videoMouse.gesture === 1
++                                      ? screenBrightness.brightness / 100
++                                      : (root.fineVolume >= 0 ? root.fineVolume
++                                         : (systemVolume.stepCount > 1 ? systemVolume.currentStep / (systemVolume.stepCount - 1) : 0))
++
++        Column {
++            id: gestureColumn
++
++            anchors.centerIn: parent
++            spacing: Theme.paddingMedium
++
++            Icon {
++                anchors.horizontalCenter: parent.horizontalCenter
++                color: Theme.lightPrimaryColor
++                source: videoMouse.gesture === 1 ? "image://theme/icon-m-day"
++                      : (gestureIndicator.value > 0 ? "image://theme/icon-m-speaker-on" : "image://theme/icon-m-speaker-mute")
++            }
++            Rectangle {
++                width: Theme.itemSizeHuge - 2 * Theme.paddingLarge
++                height: Theme.paddingSmall
++                radius: height / 2
++                color: Theme.rgba(Theme.lightPrimaryColor, 0.3)
++                Rectangle {
++                    width: parent.width * gestureIndicator.value
++                    height: parent.height
++                    radius: parent.radius
++                    color: Theme.lightPrimaryColor
++                }
++            }
++            Label {
++                anchors.horizontalCenter: parent.horizontalCenter
++                color: Theme.lightPrimaryColor
++                font.pixelSize: Theme.fontSizeSmall
++                text: Math.round(gestureIndicator.value * 100) + " %"
++            }
++        }
++        Timer {
++            id: gestureHideTimer
++            interval: 1200
++        }
++    }
++
+     BusyIndicator {
+         id: busyIndicator
+ 
+--- a/usr/share/jolla-gallery/pages/FlickableImageView.qml
++++ b/usr/share/jolla-gallery/pages/FlickableImageView.qml
+@@ -84,7 +84,7 @@
+ 
+             VideoPoster {
+                 onClicked: overlay.active = !overlay.active
+-                onDoubleClicked: overlay.seekForward()
++                onDoubleClicked: doubleTapLeft ? overlay.seekBackward() : overlay.seekForward()   // bigbob.fun
+ 
+                 onTogglePlay: {
+                     playerLoader.active = true

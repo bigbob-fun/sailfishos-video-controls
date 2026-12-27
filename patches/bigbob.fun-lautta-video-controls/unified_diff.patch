@@ -1,0 +1,479 @@
+--- a/usr/share/harbour-lautta/qml/components/viewers/gallery/FlickableImageView.qml
++++ b/usr/share/harbour-lautta/qml/components/viewers/gallery/FlickableImageView.qml
+@@ -45,6 +45,7 @@
+         readonly property string itemUri: model.uri !== undefined ? model.uri : model.modelData.uri
+         readonly property bool video: model.uri !== undefined ? model.video : model.modelData.video === true
+         readonly property string mimeType: model.uri !== undefined ? model.mimeType : model.modelData.mimeType || ""
++        readonly property real fileSize: model.uri !== undefined && model.size !== undefined ? model.size : -1   // bigbob.fun
+         readonly property url source: itemUri.length > 0 ? root.sourceOf(itemUri) : ""
+         readonly property bool isCurrentItem: PagedView.isCurrentItem
+         readonly property bool error: item && item.error
+@@ -107,6 +108,8 @@
+         error: root.currentItem !== null && root.currentItem.error
+         held: root.held
+         video: root.currentItem !== null && root.currentItem.video
++        videoUri: video ? root.currentItem.itemUri : ""   // bigbob.fun
++        videoSize: video ? root.currentItem.fileSize : -1
+         player: root.currentItem !== null ? root.currentItem.player : null
+ 
+         anchors.fill: parent
+--- a/usr/share/harbour-lautta/qml/components/viewers/gallery/GalleryOverlay.qml
++++ b/usr/share/harbour-lautta/qml/components/viewers/gallery/GalleryOverlay.qml
+@@ -13,6 +13,8 @@
+ // delete waiting for its remorse (`held`) puts the controls away, as there.
+ import QtQuick 2.6
+ import Sailfish.Silica 1.0
++import Lautta 1.0
++import bigbob.fun.mediastreams 1.0
+ import ".."
+ import "../ViewerText.js" as ViewerText
+ import "../../FileIcons.js" as FileIcons
+@@ -43,6 +45,30 @@
+     signal share
+     signal more
+ 
++    readonly property bool french: Qt.locale().name.substring(0, 2) === "fr"   // bigbob.fun
++    property string videoUri
++    property real videoSize: -1   // bytes, -1 = not known
++    readonly property bool playing: player !== null && player.playing
++
++    function skip(ms) {
++        hideTimer.restart()
++        player.seek(player.position + ms)
++    }
++
++    // bigbob.fun: the controls go away by themselves while the video plays
++    Timer {
++        id: hideTimer
++
++        interval: 4000
++        running: overlay.enabled && overlay.video && overlay.playing && !trackPicker.opened
++        onTriggered: {
++            if (positionSlider.down)
++                restart()
++            else
++                overlay.active = false
++        }
++    }
++
+     enabled: active && source != "" && !held
+     Behavior on opacity { FadeAnimator {}}
+     opacity: enabled ? 1.0 : 0.0
+@@ -88,6 +114,29 @@
+         onClicked: pageStack.pop()
+     }
+ 
++    // bigbob.fun: name, size and definition of the video
++    Label {
++        readonly property rect frame: overlay.player && overlay.player.output ? overlay.player.output.sourceRect : Qt.rect(0, 0, 0, 0)
++
++        visible: overlay.video && overlay.videoUri !== ""
++        x: Theme.horizontalPageMargin
++        anchors.verticalCenter: dismissButton.verticalCenter
++        width: dismissButton.x - x - Theme.paddingMedium
++        truncationMode: TruncationMode.Fade
++        color: Theme.lightPrimaryColor
++        font.pixelSize: Theme.fontSizeSmall
++        text: {
++            if (overlay.videoUri === "")
++                return ""
++            var facts = []
++            if (overlay.videoSize >= 0)
++                facts.push(Format.formatFileSize(overlay.videoSize))
++            if (frame.width > 0)
++                facts.push(frame.width + "×" + frame.height)
++            return App.nameOf(overlay.videoUri) + (facts.length > 0 ? " — " + facts.join(" · ") : "")
++        }
++    }
++
+     Item {
+         id: toolbarParent
+ 
+@@ -96,7 +145,7 @@
+             bottom: parent.bottom
+             bottomMargin: parent.height/20
+         }
+-        height: (sliderRow.visible ? sliderRow.height : 0) + toolbar.height
++        height: (sliderRow.visible ? sliderRow.height : 0) + trackRow.height + toolbar.height
+ 
+         Item {
+             id: sliderRow
+@@ -148,6 +197,58 @@
+             }
+         }
+ 
++        // bigbob.fun: 10 s skips, subtitles and sound tracks (tap = next one, long press = list)
++        Row {
++            id: trackRow
++
++            visible: overlay.video && overlay.player !== null && !overlay.error
++            height: visible ? backButton.height + Theme.paddingMedium : 0
++            anchors {
++                horizontalCenter: parent.horizontalCenter
++                bottom: toolbar.top
++            }
++            spacing: Theme.paddingLarge
++
++            IconButton {
++                id: backButton
++
++                icon.source: "image://theme/icon-m-10s-back"
++                onClicked: overlay.skip(-10000)
++            }
++
++            IconButton {
++                icon.source: "image://theme/icon-m-10s-forward"
++                onClicked: overlay.skip(10000)
++            }
++
++            IconButton {
++                id: subtitlesButton
++
++                visible: streams.textTracks.length > 0
++                enabled: streams.ready
++                highlighted: down || streams.currentText < 0
++                icon.source: "image://theme/icon-m-chat"
++                onClicked: {
++                    streams.next()
++                    trackLabel.show(false)
++                }
++                onPressAndHold: trackPicker.show(false)
++            }
++
++            IconButton {
++                id: audioButton
++
++                visible: streams.audioTracks.length > 1
++                enabled: streams.ready
++                icon.source: "image://theme/icon-m-speaker-on"
++                onClicked: {
++                    streams.nextAudio()
++                    trackLabel.show(true)
++                }
++                onPressAndHold: trackPicker.show(true)
++            }
++        }
++
+         Row {
+             id: toolbar
+ 
+@@ -200,4 +301,129 @@
+             }
+         }
+     }
++
++    // bigbob.fun: subtitle and sound tracks of lautta's player
++    MediaStreams {
++        id: streams
++        player: overlay.video && overlay.player !== null ? overlay.player.videoSource : null
++    }
++
++    Label {
++        id: trackLabel
++
++        property bool audio
++
++        function show(isAudio) {
++            audio = isAudio
++            trackLabelTimer.restart()
++            if (hideTimer.running)
++                hideTimer.restart()
++        }
++
++        anchors {
++            horizontalCenter: parent.horizontalCenter
++            bottom: toolbarParent.top
++            bottomMargin: Theme.paddingLarge
++        }
++        width: Math.min(implicitWidth, parent.width - 2 * Theme.horizontalPageMargin)
++        truncationMode: TruncationMode.Fade
++        color: Theme.highlightColor
++        text: audio ? (overlay.french ? "Audio : " : "Audio: ") + streams.currentAudioLabel
++                    : (overlay.french ? "Sous-titres : " : "Subtitles: ") + streams.currentLabel
++        opacity: trackLabelTimer.running ? 1.0 : 0.0
++        Behavior on opacity { FadeAnimator {} }
++
++        Timer {
++            id: trackLabelTimer
++            interval: 2500
++        }
++    }
++
++    Item {
++        id: trackPicker
++
++        property bool opened
++        property bool audio
++        property var choices: []
++
++        function show(isAudio) {
++            var list = []
++            var tracks = isAudio ? streams.audioTracks : streams.textTracks
++            for (var i = 0; i < tracks.length; ++i)
++                list.push({ "index": tracks[i].index, "label": tracks[i].label })
++            if (!isAudio)
++                list.push({ "index": -1, "label": overlay.french ? "Aucun" : "None" })
++            audio = isAudio
++            choices = list
++            opened = true
++        }
++
++        function pick(index) {
++            opened = false
++            if (audio) {
++                if (index !== streams.currentAudio)
++                    streams.selectAudio(index)
++            } else if (index !== streams.currentText) {
++                streams.selectText(index)
++            }
++            trackLabel.show(audio)
++        }
++
++        anchors.fill: parent
++        enabled: opened && overlay.video
++        opacity: enabled ? 1.0 : 0.0
++        visible: opacity > 0
++        Behavior on opacity { FadeAnimator {} }
++
++        MouseArea {
++            anchors.fill: parent
++            onClicked: trackPicker.opened = false
++        }
++
++        Rectangle {
++            anchors {
++                horizontalCenter: parent.horizontalCenter
++                bottom: parent.bottom
++                bottomMargin: toolbarParent.anchors.bottomMargin + toolbarParent.height + Theme.paddingLarge
++            }
++            width: Math.min(parent.width - 2 * Theme.horizontalPageMargin, Theme.itemSizeHuge * 4)
++            height: Math.min(pickerList.contentHeight + 2 * Theme.paddingMedium,
++                             parent.height - anchors.bottomMargin - Theme.itemSizeMedium)
++            radius: Theme.paddingMedium
++            color: Theme.rgba("black", 0.8)
++
++            MouseArea { anchors.fill: parent }
++
++            SilicaListView {
++                id: pickerList
++
++                anchors {
++                    fill: parent
++                    margins: Theme.paddingMedium
++                }
++                clip: true
++                model: trackPicker.choices
++                delegate: BackgroundItem {
++                    id: choice
++
++                    readonly property bool current: modelData.index === (trackPicker.audio ? streams.currentAudio : streams.currentText)
++
++                    width: pickerList.width
++                    highlighted: down || current
++                    onClicked: trackPicker.pick(modelData.index)
++
++                    Label {
++                        x: Theme.paddingLarge
++                        width: parent.width - 2 * x
++                        anchors.verticalCenter: parent.verticalCenter
++                        text: modelData.label
++                        truncationMode: TruncationMode.Fade
++                        color: choice.current ? Theme.highlightColor : Theme.lightPrimaryColor
++                    }
++                }
++
++                VerticalScrollDecorator {}
++            }
++        }
++    }
+ }
+--- a/usr/share/harbour-lautta/qml/components/viewers/gallery/VideoPoster.qml
++++ b/usr/share/harbour-lautta/qml/components/viewers/gallery/VideoPoster.qml
+@@ -16,6 +16,7 @@
+ import Nemo.KeepAlive 1.2
+ import Nemo.Thumbnailer 1.0
+ import Lautta 1.0
++import bigbob.fun.mediastreams 1.0
+ import ".."
+ 
+ Item {
+@@ -47,6 +48,56 @@
+ 
+     onActiveChanged: if (!active) started = false
+ 
++    // bigbob.fun: gestures, only while the controls are hidden: drag up or down on the left half = screen
++    // brightness (put back when leaving), on the right half = volume; double tap = 10 s back or forward
++    readonly property bool gesturesEnabled: loaded && !overlayMode && !error
++    readonly property QtObject mediaObject: player !== null && player.videoSource.mediaObject ? player.videoSource.mediaObject : null
++
++    // Volume in 100 levels: the next system step up, then attenuation in the player (one step taken as 3 dB)
++    readonly property real stepRatio: 0.708
++    property real fineVolume: -1   // 0..1, -1 = not set by a gesture yet
++
++    function currentFineVolume() {
++        var n = systemVolume.stepCount - 1
++        if (n <= 0)
++            return 0
++        var s = systemVolume.currentStep
++        var gain = mediaObject ? mediaObject.volume / 100 : 1
++        if (gain >= 0.999 || s === 0)
++            return s / n
++        var part = 1 - Math.log(Math.max(gain, stepRatio)) / Math.log(stepRatio)
++        return Math.max(0, (s - 1 + part) / n)
++    }
++
++    function setFineVolume(f) {
++        var n = systemVolume.stepCount - 1
++        if (n <= 0)
++            return
++        f = Math.max(0, Math.min(1, f))
++        fineVolume = f
++        var x = f * n
++        var s = Math.ceil(x - 0.0001)
++        systemVolume.currentStep = s
++        if (mediaObject)
++            mediaObject.volume = s === 0 ? 100 : Math.round(100 * Math.pow(stepRatio, s - x))
++    }
++
++    onLoadedChanged: {
++        if (!loaded) {
++            screenBrightness.restore()
++            fineVolume = -1
++        }
++    }
++
++    SystemVolume { id: systemVolume }
++
++    ScreenBrightness { id: screenBrightness }
++
++    Connections {
++        target: Qt.application
++        onActiveChanged: if (!Qt.application.active) screenBrightness.restore()
++    }
++
+     MouseArea {
+         id: tapArea
+ 
+@@ -55,7 +106,59 @@
+             fill: parent
+             margins: Theme.paddingLarge
+         }
+-        onClicked: root.clicked()
++        // bigbob.fun: gestures
++        property int gesture   // 0 none, 1 brightness, 2 volume
++        property real startX
++        property real startY
++        property real startValue
++
++        preventStealing: root.gesturesEnabled
++        onPressed: {
++            gesture = 0
++            startX = mouse.x
++            startY = mouse.y
++        }
++        onPositionChanged: {
++            if (!root.gesturesEnabled)
++                return
++            var dy = startY - mouse.y
++            if (gesture === 0) {
++                if (Math.abs(dy) < Theme.startDragDistance || Math.abs(dy) < 1.5 * Math.abs(mouse.x - startX))
++                    return
++                clickDelay.stop()
++                if (startX < width / 2) {
++                    gesture = 1
++                    screenBrightness.begin()
++                    startValue = screenBrightness.brightness
++                } else {
++                    gesture = 2
++                    systemVolume.refresh()
++                    startValue = root.currentFineVolume()
++                }
++                startY = mouse.y
++                dy = 0
++            }
++            var part = dy / (height * 0.6)   // 60 % of the height = the whole range
++            if (gesture === 1)
++                screenBrightness.brightness = Math.round(Math.max(1, Math.min(100, startValue + part * 100)))
++            else if (systemVolume.stepCount > 0)
++                root.setFineVolume(Math.round((startValue + part) * 100) / 100)
++            gestureHideTimer.restart()
++        }
++        onClicked: if (gesture === 0) clickDelay.restart()
++        onDoubleClicked: {
++            if (gesture !== 0)
++                return
++            clickDelay.stop()
++            if (root.loaded)
++                root.player.seek(root.player.position + (mouse.x < width / 2 ? -10000 : 10000))
++        }
++
++        Timer {
++            id: clickDelay
++            interval: 200
++            onTriggered: root.clicked()
++        }
+     }
+ 
+     Thumbnail {
+@@ -165,4 +268,61 @@
+         text: root.error ? root.player.statusText : ""
+         visible: root.error
+     }
++
++    // bigbob.fun: what the gesture sets
++    Rectangle {
++        id: gestureIndicator
++
++        readonly property bool brightness: tapArea.gesture === 1
++        readonly property real value: brightness ? screenBrightness.brightness / 100 : Math.max(0, root.fineVolume)
++
++        anchors.centerIn: parent
++        width: Theme.itemSizeHuge
++        height: gestureColumn.height + 2 * Theme.paddingLarge
++        radius: Theme.paddingMedium
++        color: Theme.rgba("black", 0.6)
++        opacity: gestureHideTimer.running && tapArea.gesture !== 0 ? 1.0 : 0.0
++        visible: opacity > 0
++        Behavior on opacity { FadeAnimator {} }
++
++        Column {
++            id: gestureColumn
++
++            anchors.centerIn: parent
++            spacing: Theme.paddingMedium
++
++            Icon {
++                anchors.horizontalCenter: parent.horizontalCenter
++                color: Theme.lightPrimaryColor
++                source: gestureIndicator.brightness ? "image://theme/icon-m-day"
++                      : gestureIndicator.value > 0 ? "image://theme/icon-m-speaker-on" : "image://theme/icon-m-speaker-mute"
++            }
++
++            Rectangle {
++                width: Theme.itemSizeHuge - 2 * Theme.paddingLarge
++                height: Theme.paddingSmall
++                radius: height / 2
++                color: Theme.rgba(Theme.lightPrimaryColor, 0.3)
++
++                Rectangle {
++                    width: parent.width * gestureIndicator.value
++                    height: parent.height
++                    radius: parent.radius
++                    color: Theme.lightPrimaryColor
++                }
++            }
++
++            Label {
++                anchors.horizontalCenter: parent.horizontalCenter
++                color: Theme.lightPrimaryColor
++                font.pixelSize: Theme.fontSizeSmall
++                text: Math.round(gestureIndicator.value * 100) + " %"
++            }
++        }
++
++        Timer {
++            id: gestureHideTimer
++            interval: 1200
++        }
++    }
+ }

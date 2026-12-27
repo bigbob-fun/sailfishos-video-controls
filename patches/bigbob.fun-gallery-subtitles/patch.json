@@ -1,0 +1,9 @@
+{
+  "name": "bigbob.fun-gallery-subtitles",
+  "display_name": "Gallery: audio tracks, subtitles and video gestures (bigbob.fun)",
+  "description": "Video player of the Gallery: subtitle button and audio track button (tap = next track, long press = list); name, size and definition of the video at the top left. Controls hidden: vertical drag on the left = brightness (put back when leaving), on the right = volume; double tap on the left = 10 s back, on the right = 10 s forward. In a car over Bluetooth: the video goes on in the background, and the name and the buttons of the car work. A video paused by a lost Bluetooth headset resumes when it is back. Restart the Gallery after applying.",
+  "category": "other",
+  "author": "bigbob",
+  "version": "1.7.0",
+  "compatible": ["5.2.0.22", "5.2.0.23"]
+}
