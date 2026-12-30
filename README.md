@@ -22,10 +22,12 @@ Tested only on the **Jolla Phone (2026)**, aarch64, **Sailfish OS 5.2.0.23**, wi
 ## Install
 
 1. Install [Patchmanager](https://openrepos.net/content/patchmanager/patchmanager) 3.x.
-2. Download the two RPM files from the [release page](https://github.com/bigbob-fun/sailfishos-video-controls/releases/latest), then in the folder where they were saved:
+2. As root (`devel-su`), download the [release](https://github.com/bigbob-fun/sailfishos-video-controls/releases/latest) into a dedicated folder and install the two files from there:
 
    ```
-   devel-su rpm -U gst-extra-codecs-1.1.0-1.bigbob.fun.aarch64.rpm sailfishos-video-controls-1.0.0-1.bigbob.fun.aarch64.rpm
+   mkdir -p ~/bigbob-deployments && cd ~/bigbob-deployments && rm -f ./*.rpm
+   curl -fsSL https://api.github.com/repos/bigbob-fun/sailfishos-video-controls/releases/latest | grep -oE '"browser_download_url": *"[^"]+\.rpm"' | cut -d '"' -f4 | while read -r u; do curl -JLO "$u"; done
+   rpm -U ./gst-extra-codecs-*.rpm ./sailfishos-video-controls-*.rpm
    ```
 
    If gst-extra-codecs 1.1.0 is already installed, give only the second file.
